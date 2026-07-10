@@ -4,6 +4,8 @@ A minimal Daml reference model for tokenizing a fixed income instrument (e.g. a 
 
 ## Lifecycle diagram
 
+<img width="766" height="650" alt="image" src="https://github.com/user-attachments/assets/c0334c7c-cb10-425d-9bf5-e06ab49ded6b" />
+
 
 ## Repository structure
 
