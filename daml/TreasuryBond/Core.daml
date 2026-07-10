@@ -86,9 +86,6 @@ data TransferResult = TransferResult with
     instructionCid : ContractId TransferInstruction
     changeCid      : Optional (ContractId Holding)
   deriving (Eq, Show)
-
--- Fungible face-value holding. issuer + owner are both signatories, so
--- neither can unilaterally destroy the other's record of the position.
 template Holding
   with
     issuer    : Party
@@ -96,7 +93,7 @@ template Holding
     owner     : Party
     terms     : BondTerms
     amount    : Decimal
-    locker    : Party        -- equals owner when unlocked
+    locker    : Party        
   where
     signatory issuer, owner
     observer  regulator, locker
@@ -165,10 +162,7 @@ template Holding
         assertMsg "bond has not reached maturity" (asOfDate >= terms.maturityDate)
         create RedemptionRequest with
           issuer; regulator; owner; terms; amount
-
--- In-flight transfer. Sender authority is carried forward as a signatory so
--- the recipient's Accept can create a dual-signatory Holding without a
--- separate round-trip back to the sender.
+          
 template TransferInstruction
   with
     issuer    : Party
