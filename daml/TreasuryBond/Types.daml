@@ -1,0 +1,25 @@
+module TreasuryBond.Types where
+
+data BondTerms = BondTerms with
+    cusip        : Text
+    isin         : Optional Text
+    couponRate   : Decimal   -- annual coupon rate, e.g. 0.045 = 4.5%
+    couponFreq   : Int       -- coupon payments per year, e.g. 2 = semi-annual
+    issueDate    : Date
+    maturityDate : Date
+    currency     : Text
+  deriving (Eq, Show)
+
+data AuditKind
+  = AK_Issue
+  | AK_Transfer
+  | AK_Coupon
+  | AK_Redemption
+  deriving (Eq, Show)
+
+describeAuditKind : AuditKind -> Text
+describeAuditKind k = case k of
+  AK_Issue      -> "Issue"
+  AK_Transfer   -> "Transfer"
+  AK_Coupon     -> "Coupon"
+  AK_Redemption -> "Redemption"

@@ -1,0 +1,28 @@
+module TreasuryBond.Compliance where
+
+import TreasuryBond.Types
+
+template KycApproval
+  with
+    issuer  : Party
+    subject : Party
+  where
+    signatory issuer
+    observer  subject
+
+    choice KycApproval_Revoke : ()
+      controller issuer
+      do return ()
+
+template AuditEvent
+  with
+    issuer    : Party
+    regulator : Party
+    kind      : AuditKind
+    cusip     : Text
+    amount    : Decimal
+    subject   : Party
+  where
+    signatory issuer
+    observer  regulator
+    ensure amount > 0.0

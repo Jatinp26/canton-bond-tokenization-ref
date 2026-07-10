@@ -1,0 +1,7 @@
+sdk-version: 3.5.2-snapshot.20260514.586.0.v15742f1c
+name: treasury-bond
+version: 1.0.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib

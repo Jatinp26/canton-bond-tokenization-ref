@@ -1,0 +1,259 @@
+module TreasuryBond.Core where
+
+import TreasuryBond.Types
+import TreasuryBond.Compliance
+
+template BondInstrument
+  with
+    issuer    : Party
+    regulator : Party
+    terms     : BondTerms
+  where
+    signatory issuer
+    observer  regulator
+    ensure
+      terms.cusip /= ""
+        && terms.couponRate >= 0.0
+        && terms.couponFreq > 0
+        && terms.maturityDate > terms.issueDate
+
+    nonconsuming choice BondInstrument_Issue : ContractId IssuanceProposal
+      with
+        newOwner   : Party
+        faceAmount : Decimal
+      controller issuer
+      do
+        assertMsg "face amount must be positive" (faceAmount > 0.0)
+        create IssuanceProposal with
+          issuer; regulator; newOwner; terms; faceAmount
+
+    nonconsuming choice BondInstrument_PayCoupon : ContractId CouponPayment
+      with
+        holdingCid  : ContractId Holding
+        paymentDate : Date
+      controller issuer
+      do
+        holding <- fetch holdingCid
+        assertMsg "holding issuer mismatch" (holding.issuer == issuer)
+        assertMsg "holding terms mismatch"  (holding.terms  == terms)
+        let couponAmount = couponAmountFor terms holding.amount
+        _ <- create AuditEvent with
+          issuer; regulator; kind = AK_Coupon
+          cusip = terms.cusip; amount = couponAmount; subject = holding.owner
+        create CouponPayment with
+          issuer; regulator; owner = holding.owner; terms
+          amount = couponAmount; paymentDate
+
+couponAmountFor : BondTerms -> Decimal -> Decimal
+couponAmountFor terms faceAmount =
+  faceAmount * terms.couponRate / intToDecimal terms.couponFreq
+
+template IssuanceProposal
+  with
+    issuer     : Party
+    regulator  : Party
+    newOwner   : Party
+    terms      : BondTerms
+    faceAmount : Decimal
+  where
+    signatory issuer
+    observer  newOwner, regulator
+
+    choice IssuanceProposal_Accept : ContractId Holding
+      with kycCid : ContractId KycApproval
+      controller newOwner
+      do
+        kyc <- fetch kycCid
+        assertMsg "KYC issuer mismatch"  (kyc.issuer  == issuer)
+        assertMsg "KYC subject mismatch" (kyc.subject == newOwner)
+        holdingCid <- create Holding with
+          issuer; regulator; owner = newOwner; terms
+          amount = faceAmount; locker = newOwner
+        _ <- create AuditEvent with
+          issuer; regulator; kind = AK_Issue
+          cusip = terms.cusip; amount = faceAmount; subject = newOwner
+        pure holdingCid
+
+    choice IssuanceProposal_Reject : ()
+      controller newOwner
+      do return ()
+
+    choice IssuanceProposal_Withdraw : ()
+      controller issuer
+      do return ()
+
+data TransferResult = TransferResult with
+    instructionCid : ContractId TransferInstruction
+    changeCid      : Optional (ContractId Holding)
+  deriving (Eq, Show)
+
+-- Fungible face-value holding. issuer + owner are both signatories, so
+-- neither can unilaterally destroy the other's record of the position.
+template Holding
+  with
+    issuer    : Party
+    regulator : Party
+    owner     : Party
+    terms     : BondTerms
+    amount    : Decimal
+    locker    : Party        -- equals owner when unlocked
+  where
+    signatory issuer, owner
+    observer  regulator, locker
+    ensure amount > 0.0
+
+    choice Holding_Transfer : TransferResult
+      with
+        recipient : Party
+        qty       : Decimal
+      controller owner
+      do
+        assertMsg "cannot transfer a locked holding" (locker == owner)
+        assertMsg "transfer quantity must be positive" (qty > 0.0)
+        assertMsg ("insufficient face value: " <> show amount) (qty <= amount)
+        assertMsg "cannot transfer to self" (recipient /= owner)
+        mChange <-
+          if qty < amount
+            then do
+              cid <- create this with amount = amount - qty
+              pure (Some cid)
+            else pure None
+        instructionCid <- create TransferInstruction with
+          issuer; regulator; sender = owner; recipient; terms; amount = qty
+        pure TransferResult with instructionCid; changeCid = mChange
+
+    choice Holding_Split : (ContractId Holding, ContractId Holding)
+      with splitAmount : Decimal
+      controller owner
+      do
+        assertMsg "split amount must be positive" (splitAmount > 0.0)
+        assertMsg "split amount must be less than holding" (splitAmount < amount)
+        a <- create this with amount = splitAmount
+        b <- create this with amount = amount - splitAmount
+        pure (a, b)
+
+    choice Holding_Merge : ContractId Holding
+      with otherCid : ContractId Holding
+      controller owner
+      do
+        other <- fetch otherCid
+        assertMsg "issuer mismatch" (other.issuer == issuer)
+        assertMsg "owner mismatch"  (other.owner  == owner)
+        assertMsg "terms mismatch"  (other.terms  == terms)
+        assertMsg "cannot merge a locked holding" (other.locker == other.owner)
+        archive otherCid
+        create this with amount = amount + other.amount
+
+    choice Holding_Lock : ContractId Holding
+      with newLocker : Party
+      controller owner
+      do
+        assertMsg "cannot lock to self" (newLocker /= owner)
+        create this with locker = newLocker
+
+    choice Holding_Unlock : ContractId Holding
+      controller locker
+      do
+        assertMsg "already unlocked" (locker /= owner)
+        create this with locker = owner
+
+    choice Holding_RequestRedemption : ContractId RedemptionRequest
+      with asOfDate : Date
+      controller owner
+      do
+        assertMsg "cannot redeem a locked holding" (locker == owner)
+        assertMsg "bond has not reached maturity" (asOfDate >= terms.maturityDate)
+        create RedemptionRequest with
+          issuer; regulator; owner; terms; amount
+
+-- In-flight transfer. Sender authority is carried forward as a signatory so
+-- the recipient's Accept can create a dual-signatory Holding without a
+-- separate round-trip back to the sender.
+template TransferInstruction
+  with
+    issuer    : Party
+    regulator : Party
+    sender    : Party
+    recipient : Party
+    terms     : BondTerms
+    amount    : Decimal
+  where
+    signatory issuer, sender
+    observer  recipient, regulator
+    ensure amount > 0.0 && sender /= recipient
+
+    choice TransferInstruction_Accept : ContractId Holding
+      with kycCid : ContractId KycApproval
+      controller recipient
+      do
+        kyc <- fetch kycCid
+        assertMsg "KYC issuer mismatch"  (kyc.issuer  == issuer)
+        assertMsg "KYC subject mismatch" (kyc.subject == recipient)
+        holdingCid <- create Holding with
+          issuer; regulator; owner = recipient; terms
+          amount; locker = recipient
+        _ <- create AuditEvent with
+          issuer; regulator; kind = AK_Transfer
+          cusip = terms.cusip; amount; subject = recipient
+        pure holdingCid
+
+    choice TransferInstruction_Reject : ContractId Holding
+      controller recipient
+      do refundToSender this
+
+    choice TransferInstruction_Withdraw : ContractId Holding
+      controller sender
+      do refundToSender this
+
+refundToSender : TransferInstruction -> Update (ContractId Holding)
+refundToSender instr =
+  create Holding with
+    issuer    = instr.issuer
+    regulator = instr.regulator
+    owner     = instr.sender
+    terms     = instr.terms
+    amount    = instr.amount
+    locker    = instr.sender
+
+template CouponPayment
+  with
+    issuer      : Party
+    regulator   : Party
+    owner       : Party
+    terms       : BondTerms
+    amount      : Decimal
+    paymentDate : Date
+  where
+    signatory issuer
+    observer  owner, regulator
+    ensure amount > 0.0
+
+    choice CouponPayment_Acknowledge : ()
+      controller owner
+      do return ()
+
+template RedemptionRequest
+  with
+    issuer    : Party
+    regulator : Party
+    owner     : Party
+    terms     : BondTerms
+    amount    : Decimal
+  where
+    signatory issuer, owner
+    observer  regulator
+    ensure amount > 0.0
+
+    choice RedemptionRequest_Settle : ()
+      controller issuer
+      do
+        _ <- create AuditEvent with
+          issuer; regulator; kind = AK_Redemption
+          cusip = terms.cusip; amount; subject = owner
+        return ()
+
+    choice RedemptionRequest_Withdraw : ContractId Holding
+      controller owner
+      do
+        create Holding with
+          issuer; regulator; owner; terms; amount; locker = owner
